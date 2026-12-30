@@ -28,15 +28,14 @@ unless you ask not to be.
 Anything that lets a caller reach data a policy did not authorize. In
 particular:
 
-- a path from a handler to a Model or database handle that does not pass through
-  the Service and its Policy;
-- a route reachable without `RequireAuth`, or a handler that takes who is
-  asking from anywhere but the subject the guard put on the request;
-- a Model terminal reached before `security.Authorize`;
+- a Model reached before the Policy, or the listed exceptions of the audit,
+  decided;
 - a query whose tenant scope is disabled, or a tenant taken from anywhere but
   `data.Tenant(g)`;
-- a `Grant` that can be produced without a policy returning nil;
-- a field reaching a response that `Resource` does not list.
+- a message sent to somebody who left, or who never confirmed;
+- a code that can be guessed, read from the database or used twice;
+- an answer that tells a visitor whether an address is on a list;
+- an address or a key in a log or in an error.
 
 ## What is not
 

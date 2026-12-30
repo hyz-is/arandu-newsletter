@@ -2,82 +2,64 @@ package newsletter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/arandu-io/framework/security"
+	"github.com/arandu-io/hesape/auth"
 )
 
-// The actions of Newsletter. Constants rather than strings at the call site: a
-// typo in an action name would silently authorize nothing, or worse, everything.
-//
-// They carry the entity in the name because an application registers many
-// packages, and the name of an action shows up in logs and in audit trails
-// where "view" on its own says nothing about what was viewed.
+// The actions of this package.
 const (
-	// NewsletterView is reading one record.
-	NewsletterView security.Action = "newsletter.view"
-	// NewsletterList is paging through the records.
-	NewsletterList security.Action = "newsletter.list"
-	// NewsletterCreate is adding one.
-	NewsletterCreate security.Action = "newsletter.create"
-	// NewsletterUpdate is changing one.
-	NewsletterUpdate security.Action = "newsletter.update"
-	// NewsletterDelete is removing one.
-	NewsletterDelete security.Action = "newsletter.delete"
+	// ActionRead reads the lists, the subscribers and the campaigns.
+	ActionRead security.Action = "newsletter.read"
+	// ActionWrite writes a campaign and records or removes a contact.
+	ActionWrite security.Action = "newsletter.write"
+	// ActionSend sends a campaign to a list, and pauses or resumes it.
+	ActionSend security.Action = "newsletter.send"
+	// ActionSubscribe is a visitor's own sign-up. No signed-in person holds it:
+	// only Service.Subscribe and Service.Confirm issue it, for Config.Tenant.
+	ActionSubscribe security.Action = "newsletter.subscribe"
+	// ActionRun is the scheduled task's: Service.Run.
+	ActionRun security.Action = "newsletter.run"
 )
 
-// NewsletterPolicy is the only authority over who does what with a Newsletter.
-//
-// IT DENIES EVERYTHING, and that is the state to start from rather than a
-// placeholder to delete. A policy shipped with a branch that allows every
-// action is a hole in every application that installs the package, and the hole
-// looks like working code until somebody reads it.
-//
-// There is deliberately no such branch to remove. Open one action at a time,
-// inside the custom block below, saying who may take it and on which record --
-// what is not written there stays closed, including every action added later.
-type NewsletterPolicy struct{}
+// Resource is what the policy decides about: the newsletter of one tenant.
+type Resource struct{ Tenant string }
 
-// Compile-time proof that the policy answers about this entity and no other. A
-// policy that drifted onto another type would leave this one unguarded while
-// the Model path still compiled.
-var _ security.Policy[Newsletter] = NewsletterPolicy{}
-
-// Can decides whether the subject may perform the action on the record.
+// Policy is the only authority over who does what with the newsletter.
 //
-// It is the only place that decides. The service reaches the Model only after
-// Authorize turns this method's nil result into a Grant.
-func (NewsletterPolicy) Can(ctx context.Context, s security.Subject, a security.Action, record Newsletter) error {
-	// Tenant isolation comes first and applies to every action. Without it every
-	// check below would be pointless in a multi-tenant system: a rule that
-	// allows an owner to read their own record would allow it across customers
-	// as soon as two of them have a record with the same identifier.
-	//
-	// The empty id is the candidate that has not been stored yet, which belongs
-	// to nobody until it is written with the tenant off the Grant.
-	if record.ID != "" && record.TenantID != s.Tenant {
-		return fmt.Errorf("newsletter belongs to another tenant")
+// It denies by default. The three actions of the team are opened by the
+// application's own rule, Config.Allow, and only for a signed-in subject of the
+// tenant; the other two are never a person's.
+type Policy struct {
+	// Tenant is the tenant the newsletter belongs to.
+	Tenant string
+	// Allow is the application's rule. A nil one denies everything.
+	Allow func(ctx context.Context, s security.Subject, a security.Action) error
+}
+
+var (
+	_ security.Policy[Resource] = Policy{}
+	_ auth.Writes               = Policy{}
+)
+
+// Can decides whether the subject may perform the action.
+func (p Policy) Can(ctx context.Context, s security.Subject, a security.Action, r Resource) error {
+	if p.Tenant == "" || r.Tenant != p.Tenant || s.Tenant != p.Tenant {
+		return errors.New("newsletter belongs to another tenant")
 	}
-
-	// arandu:begin custom
-	// The rules of this package go here, one action at a time. A rule that
-	// depends on the record and not only on the role is written the same way:
-	//
-	//	if a == NewsletterView && (s.ID == record.ID || s.HasRole("admin")) {
-	//		return nil
-	//	}
-	//
-	// The routes of this package sit behind RequireAuth, so none of them asks
-	// about a guest. An application that calls the service from a public route
-	// of its own may, with security.Guest: a reader it declared anonymous on
-	// purpose, and the only subject that arrives without an id. Answer it
-	// explicitly or it falls through to the refusal below, which is the safe
-	// direction:
-	//
-	//	if a == NewsletterView && s.IsGuest() && record.Published {
-	//		return nil
-	//	}
-	// arandu:end custom
-
+	if s.ID == "" || s.IsGuest() {
+		return errors.New("newsletter is for a signed-in person")
+	}
+	switch a {
+	case ActionRead, ActionWrite, ActionSend:
+		if p.Allow != nil {
+			return p.Allow(ctx, s, a)
+		}
+	}
 	return fmt.Errorf("no rule allows %s on newsletter", a)
 }
+
+// Writes says which actions change something.
+func (Policy) Writes(a security.Action) bool { return a != ActionRead }

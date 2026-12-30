@@ -1,98 +1,105 @@
 package newsletter
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"net/http"
+	"log/slog"
+	"time"
+
+	"github.com/arandu-io/framework/security"
+	activitylog "github.com/hyz-is/arandu-activitylog"
 )
 
-// The defaults for the optional settings. They are constants rather than
-// literals inside Config.withDefaults, so the value a reader finds here is the
-// value the package uses.
-const (
-	// DefaultPrefix is where the routes are mounted when Config leaves Prefix
-	// empty.
-	DefaultPrefix = "/newsletter"
-	// DefaultPageSize is how many records one page answers with when Config
-	// leaves PageSize at zero.
-	DefaultPageSize = 25
-	// MaxPageSize is the ceiling PageSize is refused above. A page nobody
-	// bounded is a page that reads the whole table on the day the table is
-	// large.
-	MaxPageSize = 200
-)
-
-// Config is what the application passes when it wires this package.
-//
-// A typed struct rather than a map: a misspelled key in a map is a setting that
-// silently keeps its default, and the failure shows up as behaviour nobody
-// asked for rather than as an error. Here a field that does not exist does not
-// compile.
-//
-// It names no tenant, and that is deliberate. Every route sits behind
-// RequireAuth, so the tenant of every statement is the one the Grant carries,
-// from the session of whoever is asking; a tenant written here would be a
-// second place for one to come from. The zero value is a valid configuration.
+// Config is what the application passes in.
 type Config struct {
-	// Prefix is the path the routes are mounted under. Empty means
-	// DefaultPrefix.
-	Prefix string
+	// Tenant is the tenant the newsletter belongs to, from the application's
+	// configuration.
+	Tenant string
+	// Allow says which signed-in person may read, write and send: the
+	// application's own rule. A nil one denies everything.
+	Allow func(ctx context.Context, s security.Subject, a security.Action) error
+	// Key signs the codes of the sign-ups: at least 32 bytes, derived from the
+	// application's key.
+	Key []byte
+	// From is the sender of every campaign, "Name <address>", on a domain
+	// verified at the delivery service. ReplyTo is optional.
+	From, ReplyTo string
 
-	// PageSize is how many records one page answers with. Zero means
-	// DefaultPageSize, and anything above MaxPageSize is refused rather than
-	// clamped: a number somebody wrote and did not get is worse than a number
-	// somebody wrote and was told about.
-	PageSize int
+	Render Renderer
+	Mailer Mailer
+	// Deliverer sends the campaigns. Without one the lists and the drafts work
+	// and Send answers ErrNoDeliverer.
+	Deliverer Deliverer
+
+	// Activity records each act. Optional, and an entry carries no address.
+	Activity *activitylog.Logger
+	// Messages are the sentences of a refused form, by key; one left out is in
+	// English (DefaultMessages).
+	Messages map[string]string
+	// CodeTTL is how long a code works: 30 minutes by default.
+	CodeTTL time.Duration
+	// PendingTTL is how long a sign-up nobody confirmed is kept: 7 days by
+	// default.
+	PendingTTL time.Duration
+	Logger     *slog.Logger
+	// Now is the clock.
+	Now func() time.Time
 }
 
-// Validate reports what the configuration cannot be used with.
-//
-// It is called by New, so an application with a setting that cannot work fails
-// where it is wired rather than on the first request that needed it.
-func (c Config) Validate() error {
-	if c.Prefix != "" && c.Prefix[0] != '/' {
-		return fmt.Errorf("newsletter: Config.Prefix is %q and has to start with /", c.Prefix)
-	}
-	if c.Prefix != "" {
-		if err := validateRoutePrefix(c.Prefix); err != nil {
-			return err
-		}
-	}
-	if c.PageSize < 0 || c.PageSize > MaxPageSize {
-		return fmt.Errorf("newsletter: Config.PageSize is %d, and has to be between 0 and %d, where 0 means %d", c.PageSize, MaxPageSize, DefaultPageSize)
-	}
-	return nil
+// ErrNoDeliverer is returned when a campaign is sent and Config.Deliverer is
+// nil.
+var ErrNoDeliverer = errors.New("newsletter: no delivery service is configured")
+
+// DefaultMessages are the sentences of a refused form.
+var DefaultMessages = map[string]string{
+	"required":       "Fill in this field.",
+	"too_long":       "This text is too long.",
+	"email":          "This is not an e-mail address.",
+	"url":            "Use a complete address that starts with https://.",
+	"button":         "Fill in the text and the address of the button, or neither.",
+	"origin":         "Say how these people came to the list.",
+	"list_name":      "There is already a list with this name.",
+	"empty_list":     "Nobody confirmed is on this list yet.",
+	"past":           "Choose a time in the future.",
+	"no_contacts":    "No e-mail address was found in this text.",
+	"too_many":       "Send at most 5000 contacts at a time.",
+	"code":           "This code is not valid. Check the numbers or ask for a new one.",
+	"left":           "This person asked to leave. Only they can sign up again.",
+	"consent_absent": "Accept to receive the messages.",
 }
 
-// validateRoutePrefix asks the standard library to parse the exact patterns
-// the module will register. Its parser is not exported and reports invalid
-// patterns by panic, so the throwaway mux turns that boot-time panic into the
-// configuration error New promises.
-func validateRoutePrefix(prefix string) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("newsletter: Config.Prefix %q cannot be registered as a route path", prefix)
-		}
-	}()
-
-	handler := http.NotFoundHandler()
-	mux := http.NewServeMux()
-	mux.Handle(http.MethodGet+" "+prefix, handler)
-	mux.Handle(http.MethodGet+" "+prefix+"/{id}", handler)
-	mux.Handle(http.MethodPost+" "+prefix, handler)
-	return nil
+func (c Config) withDefaults() (Config, error) {
+	switch {
+	case !security.ValidTenant(c.Tenant):
+		return c, fmt.Errorf("newsletter: Config.Tenant is %q, which cannot be a tenant", c.Tenant)
+	case len(c.Key) < 32:
+		return c, errors.New("newsletter: Config.Key needs at least 32 bytes")
+	case c.Render == nil:
+		return c, errors.New("newsletter: Config.Render is required: it draws the application's template")
+	case c.Mailer == nil:
+		return c, errors.New("newsletter: Config.Mailer is required: it sends the codes and the tests")
+	case c.Deliverer != nil && c.From == "":
+		return c, errors.New("newsletter: Config.From is required with a Deliverer")
+	}
+	if c.CodeTTL <= 0 {
+		c.CodeTTL = 30 * time.Minute
+	}
+	if c.PendingTTL <= 0 {
+		c.PendingTTL = 7 * 24 * time.Hour
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	return c, nil
 }
 
-// withDefaults returns the configuration with the optional fields filled in.
-//
-// It runs after Validate and never before: filling a default in first would
-// hide the value somebody actually wrote from the check that would have refused
-// it.
-func (c Config) withDefaults() Config {
-	if c.Prefix == "" {
-		c.Prefix = DefaultPrefix
+func (c Config) message(key string) string {
+	if m := c.Messages[key]; m != "" {
+		return m
 	}
-	if c.PageSize == 0 {
-		c.PageSize = DefaultPageSize
-	}
-	return c
+	return DefaultMessages[key]
 }
