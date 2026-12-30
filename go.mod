@@ -3,10 +3,10 @@ module github.com/hyz-is/arandu-newsletter
 go 1.26.10
 
 require (
-	github.com/arandu-io/framework v0.72.0
-	github.com/arandu-io/hesape v0.113.4
+	github.com/arandu-io/framework v0.73.0
+	github.com/arandu-io/hesape v0.114.0
 	github.com/arandu-io/hesape/database/connectors/sqlite v0.11.0
-	github.com/hyz-is/arandu-activitylog v0.7.1
+	github.com/hyz-is/arandu-activitylog v0.8.0
 	github.com/meeng-dev/sdk/go v0.2.0
 )
 
