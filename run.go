@@ -23,8 +23,8 @@ const (
 )
 
 // Run is the scheduled work, for the application to schedule every few minutes
-// on one replica: it erases the sign-ups nobody confirmed, levels the lists with
-// the delivery service, hands over the campaigns whose time came and reads
+// on one replica: it erases the sign-ups nobody confirmed and the contacts being
+// erased, levels the lists with the delivery service, hands over the campaigns whose time came and reads
 // the numbers.
 //
 // Each step can be repeated. A campaign is handed over only when the delivery
@@ -40,6 +40,7 @@ func (s *Service) Run(ctx context.Context, g security.Grant) error {
 	if s.cfg.Deliverer == nil {
 		return err
 	}
+	failed = append(failed, s.forgetErased(ctx, g))
 	queued, err := Campaigns(s.db).Where("status", "=", string(CampaignQueued)).OrderBy("created_at").Get(ctx, g)
 	if err != nil {
 		return errors.Join(append(failed, err)...)

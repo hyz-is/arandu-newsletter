@@ -2,6 +2,8 @@ package newsletter
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/mail"
 	"net/url"
 	"strings"
@@ -39,6 +41,9 @@ func (s *Service) refuse(field, key string) error {
 func (s *Service) record(ctx context.Context, g security.Grant, event, kind, id, text string, properties map[string]any) error {
 	if s.cfg.Activity == nil {
 		return nil
+	}
+	if m := s.cfg.Messages[event]; m != "" {
+		text = m
 	}
 	entry := s.cfg.Activity.In(ctx, g, "newsletter").Event(event).OnRef(activitylog.Ref{Type: kind, ID: id})
 	if who := g.Subject(); who.ID != "" {
@@ -369,6 +374,10 @@ func (s *Service) leaveEverywhere(ctx context.Context, g security.Grant, email s
 // service, at the request of the holder of the data. Nothing remembers the
 // address afterwards, so a later import would record it again: Unsubscribe is
 // the act for somebody who only does not want the messages.
+//
+// It writes only to the database, so it can run inside the transaction that
+// closes an account. A contact the delivery service has stays, out of every
+// list and without its data, until Run has the service forget the address.
 func (s *Service) Erase(ctx context.Context, actor security.Subject, id string) error {
 	g, err := security.Authorize(ctx, s.policy, actor, ActionWrite, s.resource())
 	if err != nil {
@@ -381,10 +390,12 @@ func (s *Service) Erase(ctx context.Context, actor security.Subject, id string) 
 	if row == nil {
 		return ErrNotFound
 	}
-	if err := s.erase(ctx, g, row.Email); err != nil {
-		return err
-	}
-	return s.record(ctx, g, "newsletter.contact_erased", "newsletter_subscriber", row.ID, "Contact erased from the newsletter", nil)
+	return hdatabase.Transaction(ctx, s.db, func(ctx context.Context) error {
+		if err := s.erase(ctx, g, row.Email); err != nil {
+			return err
+		}
+		return s.record(ctx, g, "newsletter.contact_erased", "newsletter_subscriber", row.ID, "Contact erased from the newsletter", nil)
+	})
 }
 
 // EraseEmail is Erase for an address, for the application's own erasure of an
@@ -396,8 +407,6 @@ func (s *Service) EraseEmail(ctx context.Context, g security.Grant, email string
 	return s.erase(ctx, g, NormalizeEmail(email))
 }
 
-// erase forgets the address on the delivery service first: were that to fail
-// after the rows were gone, nothing would know there is a copy left to erase.
 func (s *Service) erase(ctx context.Context, g security.Grant, email string) error {
 	rows, err := Subscribers(s.db).Where("email", "=", email).Get(ctx, g)
 	if err != nil {
@@ -408,16 +417,45 @@ func (s *Service) erase(ctx context.Context, g security.Grant, email string) err
 		if err != nil {
 			return err
 		}
-		if list.RemoteID != "" && s.cfg.Deliverer != nil {
-			if err := s.cfg.Deliverer.Forget(ctx, list.RemoteID, email); err != nil {
+		if list.RemoteID == "" || s.cfg.Deliverer == nil {
+			if _, err := Subscribers(s.db).WhereKey(row.ID).Delete(ctx, g); err != nil {
 				return err
 			}
+			continue
 		}
-		if _, err := Subscribers(s.db).WhereKey(row.ID).Delete(ctx, g); err != nil {
+		now := s.now()
+		if _, err := Subscribers(s.db).WhereKey(row.ID).Update(ctx, g, map[string]any{
+			"status": string(StatusLeft), "left_reason": string(ReasonErased), "left_at": now, "updated_at": now,
+			"name": "", "origin_note": "", "consent_text": "", "code_hash": "", "code_expires_at": nil,
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// forgetErased has the delivery service forget the addresses being erased and
+// then removes each row. One it could not reach is tried again on the next run.
+func (s *Service) forgetErased(ctx context.Context, g security.Grant) error {
+	rows, err := Subscribers(s.db).Where("left_reason", "=", string(ReasonErased)).Get(ctx, g)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, row := range rows {
+		list, err := s.list(ctx, g, row.ListID)
+		if err == nil && list.RemoteID != "" {
+			err = s.cfg.Deliverer.Forget(ctx, list.RemoteID, row.Email)
+		}
+		if err == nil {
+			// The condition keeps a person who signed up again meanwhile.
+			_, err = Subscribers(s.db).WhereKey(row.ID).Where("left_reason", "=", string(ReasonErased)).Delete(ctx, g)
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("newsletter: erasing contact %s: %w", row.ID, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 func (s *Service) text(e validation.Errors, field, value string, limit int, required bool) {

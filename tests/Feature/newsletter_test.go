@@ -342,11 +342,12 @@ func TestErasingForgetsThePersonEverywhere(t *testing.T) {
 	w.run()
 	g := security.SystemGrant(newsletter.ActionRun, realm)
 	w.remote.fail = errors.New("503")
-	if err := w.news.EraseEmail(ctx, g, "bia@example.com"); err == nil || w.list().Confirmed != 1 {
-		t.Fatal("the row went while the copy stayed")
+	w.must(w.news.EraseEmail(ctx, g, "BIA@example.com"))
+	if err := w.news.Run(ctx, g); err == nil || w.list().Confirmed != 0 || w.list().Left != 1 {
+		t.Fatal("the row went while the copy stayed, or the person still receives")
 	}
 	w.remote.fail = nil
-	w.must(w.news.EraseEmail(ctx, g, "BIA@example.com"))
+	w.run()
 	if got := w.list(); got.Confirmed+got.Left+got.Pending != 0 || len(w.remote.lists["book-1"]) != 0 {
 		t.Fatal("something of the person was kept")
 	}

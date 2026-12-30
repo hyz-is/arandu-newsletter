@@ -95,7 +95,8 @@ environment.
   after `PendingTTL`, seven days by default.
 - The sentence the person accepted, where the form was and when it was confirmed
   are kept with the contact.
-- `Erase` and `EraseEmail` remove a person here and on the delivery service.
+- `Erase` and `EraseEmail` take a person out at once and erase them here and on
+  the delivery service on the next run, which tries again until it works.
 - The activity log says what happened and to how many, never to which address.
 
 The legal basis for each list, and what the privacy policy says about it, are the

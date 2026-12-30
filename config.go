@@ -34,8 +34,9 @@ type Config struct {
 
 	// Activity records each act. Optional, and an entry carries no address.
 	Activity *activitylog.Logger
-	// Messages are the sentences of a refused form, by key; one left out is in
-	// English (DefaultMessages).
+	// Messages are the sentences of a refused form, by key (DefaultMessages),
+	// and the ones of the activity log, by event ("newsletter.list_created").
+	// One left out is in English.
 	Messages map[string]string
 	// CodeTTL is how long a code works: 30 minutes by default.
 	CodeTTL time.Duration

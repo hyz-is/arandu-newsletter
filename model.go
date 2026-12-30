@@ -88,6 +88,9 @@ const (
 	ReasonBounced Reason = "bounced"
 	// ReasonComplained is a person who marked a message as spam.
 	ReasonComplained Reason = "complained"
+	// ReasonErased is a person whose data is being erased: the row waits only
+	// for the delivery service to forget the address.
+	ReasonErased Reason = "erased"
 )
 
 // CampaignStatus is where a campaign stands.
