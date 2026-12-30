@@ -3,8 +3,8 @@ module github.com/arandu-io/package-skeleton
 go 1.26.10
 
 require (
-	github.com/arandu-io/framework v0.71.0
-	github.com/arandu-io/hesape v0.109.0
+	github.com/arandu-io/framework v0.73.0
+	github.com/arandu-io/hesape v0.111.0
 )
 
 require (
